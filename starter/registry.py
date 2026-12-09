@@ -1,4 +1,10 @@
+import shutil
+import tempfile
 from pathlib import Path
+
+from harness.contracts import atomic_text, file_hash, read_json, tree_hash, write_json
+from harness.registry_ops import snapshot
+from tools import lock as candidate_lock
 
 # Giữ nguyên tên smoke ở mức module: test thay hàm này bằng bản giả.
 # Cho sẵn thêm: harness.registry_ops.snapshot(registry_dir, version) kiểm schema
@@ -29,7 +35,63 @@ def release(version: str, gate_report: Path, lock: Path, approve: bool) -> dict:
 
     Xem docs/GUIDE.md § CP5, docs/CONTRACTS.md § Registry.
     """
-    raise NotImplementedError("TODO T5: release")
+    if approve is not True:
+        raise ReleaseBlocked("Cần người duyệt phát hành tường minh")
+    if version != "v1":
+        raise ReleaseBlocked("Chỉ phát hành v1")
+    lock, gate_report = Path(lock), Path(gate_report)
+    workspace = lock.parent.parent
+    registry = workspace / "versions"
+
+    try:
+        # Ứng viên và PREREG phải còn đúng như lúc khóa.
+        locked = candidate_lock.verify(workspace, lock)
+        report = read_json(gate_report)
+        lock_hash = file_hash(lock)
+        candidate_dir = candidate_lock.candidate_path(workspace, locked["candidate"])
+        problems = []
+        if report.get("decision") != "ACCEPT" or type(report.get("exit_code")) is not int or report["exit_code"] != 0:
+            problems.append("quyết định gate không phải ACCEPT")
+        if report.get("lock_hash") != lock_hash:
+            problems.append("lock_hash của biên bản không khớp lock")
+        if report.get("cand_hash") != locked["cand_hash"]:
+            problems.append("cand_hash của biên bản không khớp lock")
+        if report.get("prereg_hash") != locked["prereg_hash"]:
+            problems.append("prereg_hash của biên bản không khớp lock")
+        if problems:
+            raise ReleaseBlocked("Không thể phát hành: " + "; ".join(problems))
+
+        with tempfile.TemporaryDirectory() as folder:
+            staged = Path(folder) / "v1"
+            shutil.copytree(candidate_dir, staged)
+            state = read_json(staged / "state.json")
+            state["memory_sha256"] = file_hash(staged / "memory.jsonl")
+            write_json(staged / "state.json", state)
+
+            result = smoke(staged, workspace)
+            if result.get("passed") != 3 or result.get("total") != 3:
+                raise ReleaseBlocked(f"Smoke {smoke_label(result)}, cần 3/3")
+
+            target = registry / "v1"
+            if target.exists():
+                if tree_hash(target) != tree_hash(staged):
+                    raise ReleaseBlocked("versions/v1 đã tồn tại với nội dung khác")
+            else:
+                try:
+                    shutil.copytree(staged, target)
+                except BaseException:
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise
+            snapshot_hash = tree_hash(target)
+    except ReleaseBlocked:
+        raise
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ReleaseBlocked(f"Không thể phát hành: {exc}") from exc
+
+    # Con trỏ ACTIVE đổi sau cùng, khi mọi điều kiện đã đạt.
+    write_json(registry / "v1.sha256.json", {"snapshot_hash": snapshot_hash})
+    atomic_text(registry / "ACTIVE", "v1\n")
+    return {"active": "v1", "smoke": smoke_label(result), "snapshot_hash": snapshot_hash}
 
 
 def rollback(to: str, registry_dir: Path) -> dict:
@@ -46,4 +108,17 @@ def rollback(to: str, registry_dir: Path) -> dict:
 
     Xem docs/GUIDE.md § CP5, docs/CONTRACTS.md § Registry.
     """
-    raise NotImplementedError("TODO T5: rollback")
+    registry_dir = Path(registry_dir)
+    # Kiểm snapshot và state trước, rồi smoke, cuối cùng mới đụng tới ACTIVE.
+    path, state = snapshot(registry_dir, to)
+    result = smoke(path)
+    if result.get("passed") != 3 or result.get("total") != 3:
+        raise ReleaseBlocked(f"Smoke {smoke_label(result)}, cần 3/3")
+
+    report = {"active": to, "smoke": smoke_label(result), "state_restored": True,
+              "state_sha256": file_hash(path / "state.json"), "memory_sha256": state["memory_sha256"]}
+    pointer = registry_dir / "ACTIVE"
+    current = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else None
+    if current != to:
+        atomic_text(pointer, to + "\n")
+    return report
