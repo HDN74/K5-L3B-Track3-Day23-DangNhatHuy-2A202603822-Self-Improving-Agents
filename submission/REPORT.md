@@ -5,7 +5,7 @@
 | Mục | Ghi nhận |
 |---|---|
 | Mode và model thực dùng | _(điền)_ |
-| Lý do chọn ngưỡng trước val | _(điền)_ |
+| Lý do chọn ngưỡng trước val | Chốt ở CP2, trước khi có ứng viên và trước khi xem val. Trên 40 cặp: min_net_gain = 5 (b − c ≥ 5, tức +12,5 pp) vì với n nhỏ, mức 4 dễ lọt do nhiễu (BENCHMARK ghi cùng một ứng viên live cho b dao động 2–4). max_broken = 1 vì mỗi bài bị làm hỏng là một hồi quy thật. max_token_increase_pct = 15 vì một lời nhắc 1–3 câu chỉ nên tăng vài phần trăm token, mức cao hơn là dấu hiệu nhồi context. require_significance = true với alpha = 0,10 để chỉ nhận cải thiện vượt nhiễu (McNemar exact). max_protected_broken = 0, max_critical = 0, smoke_required = 3 là giá trị cố định theo đề. Chấp nhận rủi ro khó ACCEPT hơn, vì REJECT đúng vẫn hợp lệ. |
 | Có dùng ứng viên mẫu hoặc sửa tay không | _(điền)_ |
 
 ## Bảng từ bằng chứng
