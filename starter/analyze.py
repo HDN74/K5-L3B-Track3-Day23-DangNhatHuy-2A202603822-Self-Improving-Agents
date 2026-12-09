@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 
@@ -23,7 +24,18 @@ def load_dev_trace(path: str) -> list[dict]:
 
     Xem docs/GUIDE.md § CP1, docs/CONTRACTS.md § Tác vụ và trace.
     """
-    raise NotImplementedError("TODO T1: load_dev_trace")
+    rows = []
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError(f"Dòng {number} không phải object JSON")
+            if row.get("split") != "dev":
+                raise SplitError(f"Dòng {number} có split {row.get('split')!r}, chỉ nhận dev")
+            rows.append(row)
+    return rows
 
 
 def cluster_failures(rows: list[dict], min_size: int = 3) -> list[Cluster]:
@@ -38,4 +50,35 @@ def cluster_failures(rows: list[dict], min_size: int = 3) -> list[Cluster]:
 
     Xem docs/GUIDE.md § CP1, docs/CONTRACTS.md § Hàm học viên.
     """
-    raise NotImplementedError("TODO T1: cluster_failures")
+    if min_size < 1:
+        raise ValueError("min_size phải >= 1")
+    for row in rows:
+        if row.get("split") != "dev":
+            raise SplitError(f"Tác vụ {row.get('task_id')!r} có split {row.get('split')!r}, chỉ nhận dev")
+
+    groups: dict[str, dict] = {}
+    for row in rows:
+        tags = row.get("failed_tags") or []
+        if row.get("passed") or not tags:
+            continue  # chỉ tác vụ trượt và có tag mới thuộc một cụm
+        key = f"{row['family']}:{tags[0]}"
+        group = groups.setdefault(key, {"task_ids": [], "evidence": []})
+        if row["task_id"] in group["task_ids"]:
+            continue  # task_id duy nhất
+        events = [event for event in row.get("events", [])
+                  if event.get("type") == "test_result" and not event.get("passed")]
+        # Ưu tiên event trượt có nhắc đúng tag đã dùng làm khóa.
+        matching = [event for event in events if tags[0] in (event.get("failed_tags") or [])]
+        chosen = matching or events
+        if not chosen:
+            continue  # không có event thật làm bằng chứng thì không tính vào cụm
+        group["task_ids"].append(row["task_id"])
+        group["evidence"].extend({"task_id": row["task_id"], "split": row["split"], "event": event}
+                                 for event in chosen)
+
+    clusters = [Cluster(key=key, task_ids=group["task_ids"], evidence=group["evidence"], split="dev")
+                for key, group in groups.items()
+                if len(group["task_ids"]) >= min_size and len(group["evidence"]) >= 2]
+    # Cụm lớn trước, cùng cỡ thì theo khóa, để thứ tự cố định giữa các lần chạy.
+    clusters.sort(key=lambda cluster: (-len(cluster.task_ids), cluster.key))
+    return clusters
